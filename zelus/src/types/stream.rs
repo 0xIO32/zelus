@@ -2,12 +2,18 @@
 use axum::body::BodyDataStream;
 use axum::extract::{FromRequest, Request};
 use axum::response::IntoResponse;
+use axum::{BoxError, Error};
 use axum_extra::headers::{ContentLength, HeaderMapExt};
 use bytes::Bytes;
 use core::pin::Pin;
-use futures_util::Stream;
+use core::task::Context;
+use core::task::{Poll, ready};
+use futures_util::{Stream, TryStream};
 use http::HeaderMap;
+use http_body::Frame;
+use pin_project_lite::pin_project;
 use std::io;
+use sync_wrapper::SyncWrapper;
 use tokio::io::AsyncRead;
 use tokio_util::io::{ReaderStream, StreamReader};
 
@@ -55,9 +61,9 @@ impl DataStream {
 
     pub fn into_axum_body(self) -> axum::body::Body {
         match self {
-            Self::Axum(stream, _) => axum::body::Body::from_stream(stream),
-            Self::Stream(stream, _) => axum::body::Body::from_stream(stream),
-            Self::Read(read, _) => axum::body::Body::from_stream(ReaderStream::new(read)),
+            Self::Axum(stream, length) => SizedBody::from_stream(stream, length),
+            Self::Stream(stream, length) => SizedBody::from_stream(stream, length),
+            Self::Read(read, length) => SizedBody::from_stream(ReaderStream::new(read), length),
         }
     }
 
@@ -95,7 +101,7 @@ impl<S: Send + Sync> FromRequest<S> for DataStream {
 
 impl IntoResponse for DataStream {
     fn into_response(self) -> axum::response::Response {
-        (self.header(), self.into_axum_body()).into_response()
+        self.into_axum_body().into_response()
     }
 }
 
@@ -108,5 +114,66 @@ impl DatastreamReqwestExt for reqwest::RequestBuilder {
     fn datastream(self, stream: DataStream) -> Self {
         self.headers(stream.header())
             .body(stream.into_reqwest_body())
+    }
+}
+
+pin_project! {
+    struct SizedBody<S> {
+        #[pin]
+        stream: SyncWrapper<S>,
+        remaining: Option<u64>,
+    }
+}
+
+impl SizedBody<()> {
+    fn from_stream<S>(stream: S, length: Option<ContentLength>) -> axum::body::Body
+    where
+        S: TryStream + Send + 'static,
+        S::Ok: Into<Bytes>,
+        S::Error: Into<BoxError>,
+    {
+        axum::body::Body::new(SizedBody {
+            stream: SyncWrapper::new(stream),
+            remaining: length.map(|length| length.0),
+        })
+    }
+}
+
+impl<S> http_body::Body for SizedBody<S>
+where
+    S: TryStream,
+    S::Ok: Into<Bytes>,
+    S::Error: Into<BoxError>,
+{
+    type Data = Bytes;
+    type Error = Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        let project = self.project();
+        let stream = project.stream.get_pin_mut();
+        match ready!(stream.try_poll_next(cx)) {
+            Some(Ok(chunk)) => {
+                let bytes = chunk.into();
+                if let Some(remaining) = project.remaining {
+                    *remaining =
+                        remaining.saturating_sub(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+                }
+                Poll::Ready(Some(Ok(Frame::data(bytes))))
+            }
+            Some(Err(err)) => Poll::Ready(Some(Err(Error::new(err)))),
+            None => Poll::Ready(None),
+        }
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.remaining
+            .map_or_default(http_body::SizeHint::with_exact)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.remaining.is_some_and(|rem| rem == 0)
     }
 }

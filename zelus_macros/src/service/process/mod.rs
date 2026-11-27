@@ -252,7 +252,7 @@ pub fn process(
             continue;
         }
 
-        let mut fn_arg_out_stripped: TokenStream = fn_arg_unmodified.clone();
+        let mut fn_arg_out_stripped: TokenStream = fn_arg_unmodified;
         let attributes =
             attribute_handle(emitter, ["special", "no_schema"], &mut fn_arg_out_stripped)?;
         let special = attributes[0];

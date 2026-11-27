@@ -185,7 +185,7 @@ pub fn service0(
                     fn_ident,
                     fn_args,
                 };
-                post_fn.push(TokenTree::Punct(punct.clone()));
+                post_fn.push(TokenTree::Punct(punct));
             }
             (
                 TokenTree::Punct(punct),
@@ -201,7 +201,7 @@ pub fn service0(
                     fn_ident,
                     fn_args,
                 };
-                post_fn.push(TokenTree::Punct(punct.clone()));
+                post_fn.push(TokenTree::Punct(punct));
             }
             (_, ParseExpectation::Arrow { .. }, _) => {
                 panic!("Expected > after -, expecting the function result after that.")
@@ -270,7 +270,7 @@ pub fn service0(
                         &trait_ident,
                         &fn_keyword,
                         fn_ident,
-                        Either::Left(punct.clone()),
+                        Either::Left(punct),
                         #[expect(
                             clippy::iter_with_drain,
                             reason = "We want to reuse the pre_fn later, it should be cleared"
